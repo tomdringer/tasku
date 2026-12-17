@@ -59,6 +59,44 @@ module Tasku
         String :name, primary_key: true
         String :colour
       end
+
+      project_columns = db.schema(:projects).map(&:first)
+      db.alter_table(:projects) { add_column :code, String } unless project_columns.include?(:code)
+      db.alter_table(:projects) { add_column :uuid, String } unless project_columns.include?(:uuid)
+
+      db.transaction { backfill_projects }
+      indexes = db.indexes(:projects)
+      db.add_index :projects, :code, unique: true unless indexes.key?(:projects_code_index)
+      db.add_index :projects, :uuid, unique: true unless indexes.key?(:projects_uuid_index)
+    end
+
+    # Keeps the projects table in step with tasks. Runs on every connect so
+    # rows written directly by cloud sync are picked up too.
+    #   - every project named by a task gets a projects row
+    #   - every project gets a uuid
+    #   - a project without a code takes the code its tasks use most,
+    #     unless another project already owns that code
+    def self.backfill_projects
+      projects = db[:projects]
+
+      task_projects = db[:tasks].exclude(project: nil).exclude(project: "").distinct.select_map(:project)
+      (task_projects - projects.select_map(:name)).each do |name|
+        projects.insert(name: name, uuid: SecureRandom.uuid)
+      end
+
+      projects.where(uuid: nil).select_map(:name).each do |name|
+        projects.where(name: name).update(uuid: SecureRandom.uuid)
+      end
+
+      projects.where(code: nil).select_map(:name).each do |name|
+        code = db[:tasks]
+               .where(project: name).exclude(code: nil).exclude(code: "")
+               .group(:code).order(Sequel.desc(Sequel.function(:count).*)).get(:code)
+        next unless code
+        next if projects.where(code: code).count.positive?
+
+        projects.where(name: name).update(code: code)
+      end
     end
   end
 end

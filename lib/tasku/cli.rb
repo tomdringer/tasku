@@ -646,20 +646,22 @@ module Tasku
 
       desc "projects", "List all projects"
       def projects
-        project_names = Task.dataset.select(:project).where(Sequel.~(project: nil)).distinct.order(:project).map(:project)
+        project_names = Task.dataset.select(:project).exclude(project: nil).exclude(project: "").distinct.order(:project).map(:project)
         if project_names.empty?
           puts pastel.yellow("  No projects found.")
           return
         end
 
         colour_map = Project.colour_map
+        code_map = Project.code_map
         puts ""
         project_names.each do |p|
           count = Task.where(project: p).count
           colour = colour_map[p]
           swatch = colour ? "#{hex_colour_str("█", colour)} " : "  "
+          code_str = pastel.dim((code_map[p] || "—").ljust(4))
           name_str = colour ? hex_bold_str(p, colour) : pastel.bold(p)
-          puts "  #{swatch}#{name_str} #{pastel.dim("(#{count} task(s))")}"
+          puts "  #{swatch}#{code_str}#{name_str} #{pastel.dim("(#{count} task(s))")}"
         end
         puts ""
       end
