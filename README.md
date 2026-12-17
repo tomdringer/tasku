@@ -67,6 +67,7 @@ tasku categories       List all categories
 tasku colour           Set a project colour
 tasku config           Manage user preferences
 tasku git              Manage git repo links for auto branch checkout
+tasku note             Markdown notes (add, list, show, edit, delete)
 tasku cloud            Sync tasks with Tasku Cloud (login, sync, status, logout)
 tasku version          Show version
 ```
@@ -149,6 +150,46 @@ tasku colour "MyApp"             # clear the colour
 
 ![Tasku Projects](screenshots/tasku-projects.png)
 
+Each project also has a 3-letter code (`MDO`, `TAS`…), taken from its tasks. `tasku projects` shows it. Tasks in a project share its code: a new task picks it up automatically, and a different code is rejected.
+
+---
+
+### Notes
+
+Write markdown notes in your editor and keep them next to your tasks. A note belongs to a project (by its code) and can be linked to a task.
+
+```bash
+tasku note add "Release checklist" -p MDO      # opens $EDITOR
+tasku note add "Idea" -p MDO -b "Short body"   # body inline
+cat draft.md | tasku note add "Draft" -p MDO   # body piped in
+tasku note add "Login notes" -t MDO-42         # link to a task (takes its project)
+
+tasku note list                    # pinned first, then most recent
+tasku note list -p MDO             # by project (code or name)
+tasku note list -t 42 --tag docs   # by task or tag
+tasku note show 3                  # rendered markdown
+tasku note show 3 --raw            # raw markdown, for piping
+tasku note edit 3                  # opens $EDITOR
+tasku note delete 3
+```
+
+`add` and `edit` open the note in `$EDITOR` with a short header for its details, then the markdown body:
+
+```markdown
+---
+headline: Release checklist
+project: MDO
+task: MDO-42
+tags: release, docs
+pinned: false
+file_name: release-checklist.md
+---
+- [ ] Tag the release
+- [ ] Publish the gem
+```
+
+Notes linked to a task are listed under `tasku show ID`. Each note can be up to 100 KB. Don't need notes? `tasku config set notes off` hides the command.
+
 ---
 
 ### Stats
@@ -179,6 +220,7 @@ tasku config set list_spacing spacious   # set a value
 | `bar_project`  | `on`, `off`      | `on`      | Show project colour segment in bar   |
 | `bar_priority` | `on`, `off`      | `on`      | Show priority colour segment in bar  |
 | `bar_status`   | `on`, `off`      | `on`      | Show status colour segment in bar    |
+| `notes`        | `on`, `off`      | `on`      | Markdown notes (`tasku note`)        |
 
 Preferences are saved to `~/.tasku/config.json`.
 
@@ -187,8 +229,10 @@ Preferences are saved to `~/.tasku/config.json`.
 ### Raw SQL
 
 ```bash
-tasku --sql "SELECT * FROM tasks WHERE priority = 'high'"
+tasku --sql "SELECT * FROM tasks WHERE priority = 'high' AND deleted_at IS NULL"
 ```
+
+Deleted tasks and notes stay in the database with `deleted_at` set, so deletions can sync to Tasku Cloud. Add `deleted_at IS NULL` to see only live rows.
 
 ---
 
