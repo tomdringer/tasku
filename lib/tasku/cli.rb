@@ -5,6 +5,9 @@ require "json"
 require "net/http"
 require "shellwords"
 require "uri"
+require "io/console"
+
+require_relative "note_cli"
 
 module Tasku
   module CLI
@@ -284,6 +287,9 @@ module Tasku
       desc "cloud SUBCOMMAND", "Sync tasks with Tasku Cloud"
       subcommand "cloud", CloudApp
 
+      desc "note SUBCOMMAND", "Markdown notes (add, list, show, edit, delete)", hide: !Tasku::Config.notes_enabled?
+      subcommand "note", NoteApp
+
       def help(*args)
         if args.empty?
           puts ""
@@ -467,6 +473,7 @@ module Tasku
       def show(id)
         task = find_task(id)
         terminal.render_show(task, colour_map: Project.colour_map)
+        show_linked_notes(task)
       end
 
       desc "edit ID", "Edit a task"
@@ -629,6 +636,17 @@ module Tasku
 
         def pastel
           @pastel ||= Pastel.new
+        end
+
+        def show_linked_notes(task)
+          return unless Tasku::Config.notes_enabled?
+
+          notes = Note.where(task_uuid: task.uuid).order(Sequel.desc(:updated_at)).all
+          return if notes.empty?
+
+          puts "  #{pastel.dim("Notes")}"
+          notes.each { |n| puts "  #{pastel.dim("##{n.id}".ljust(5))} #{n.headline}" }
+          puts ""
         end
 
         def find_task(id)

@@ -67,6 +67,11 @@ module Tasku
         range: 4..40,
         default: "19",
         description: "Minimum width (chars) of the due date column"
+      },
+      "notes" => {
+        values: %w[on off],
+        default: "on",
+        description: "Markdown notes (tasku note)"
       }
     }.freeze
 
@@ -111,6 +116,10 @@ module Tasku
 
     def self.sync_version=(value)
       save_cloud("sync_version", value)
+    end
+
+    def self.notes_enabled?
+      get("notes") != "off"
     end
 
     def self.cloud_configured?

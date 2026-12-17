@@ -75,6 +75,24 @@ module Tasku
       indexes = db.indexes(:projects)
       db.add_index :projects, :code, unique: true unless indexes.key?(:projects_code_index)
       db.add_index :projects, :uuid, unique: true unless indexes.key?(:projects_uuid_index)
+
+      db.create_table? :notes do
+        primary_key :id
+        String :uuid, null: false, unique: true
+        String :file_name, null: false
+        String :headline, null: false
+        String :body, text: true
+        String :project_code
+        String :task_uuid
+        String :tags
+        Integer :pinned, default: 0, null: false
+        DateTime :created_at
+        DateTime :updated_at
+        DateTime :deleted_at
+        Integer :sync_dirty, default: 1, null: false
+        index :project_code
+        index :task_uuid
+      end
     end
 
     # Keeps the projects table in step with tasks. Runs on every connect so
