@@ -5,7 +5,9 @@ require_relative "project"
 require "securerandom"
 
 module Tasku
-  class Task < Sequel::Model(:tasks)
+  # The model only sees live tasks. Deleted tasks stay in the table (so the
+  # deletion can sync) and are reached through Database.db[:tasks].
+  class Task < Sequel::Model(Database.db[:tasks].where(deleted_at: nil))
     plugin :timestamps, update_on_create: true
 
     VALID_PRIORITIES = %w[none low medium high urgent].freeze
@@ -14,6 +16,18 @@ module Tasku
     def before_create
       super
       self.uuid ||= SecureRandom.uuid
+    end
+
+    # Every local change marks the task for the next cloud sync. Sync writes
+    # what it pulls straight to the table, so pulled changes stay clean.
+    def before_save
+      super
+      self.sync_dirty = 1
+    end
+
+    # Hides the task everywhere and syncs the deletion to Tasku Cloud.
+    def soft_delete
+      update(deleted_at: Time.now.utc)
     end
 
     def before_validation

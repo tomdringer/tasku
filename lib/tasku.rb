@@ -10,6 +10,7 @@ Tasku::Database.connect
 require_relative "tasku/task"
 require_relative "tasku/project"
 require_relative "tasku/config"
+require_relative "tasku/cloud_sync"
 require_relative "tasku/output/terminal"
 require_relative "tasku/cli"
 begin

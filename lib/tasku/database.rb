@@ -55,6 +55,13 @@ module Tasku
         end
       end
 
+      task_columns = db.schema(:tasks).map(&:first)
+      # Soft delete: deleted tasks stay as rows so the deletion can sync
+      db.alter_table(:tasks) { add_column :deleted_at, DateTime } unless task_columns.include?(:deleted_at)
+      # 1 = changed locally and not yet sent to Tasku Cloud. Starts at 1 so
+      # existing tasks go up on the first sync after upgrading.
+      db.alter_table(:tasks) { add_column :sync_dirty, Integer, default: 1, null: false } unless task_columns.include?(:sync_dirty)
+
       db.create_table? :projects do
         String :name, primary_key: true
         String :colour

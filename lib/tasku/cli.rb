@@ -142,6 +142,9 @@ module Tasku
         if res.code == "200"
           Tasku::Config.cloud_token = token
           Tasku::Config.cloud_url = url if options[:url]
+          # A new login may be a different account: start with a full sync.
+          Tasku::Config.last_synced_at = nil
+          Tasku::Config.sync_version = nil
           puts ""
           puts pastel.green("  ✓ Logged in to Tasku Cloud.")
           puts pastel.dim("  Token saved to ~/.tasku/config.json")
@@ -174,6 +177,7 @@ module Tasku
         pastel = Pastel.new
         Tasku::Config.cloud_token = nil
         Tasku::Config.last_synced_at = nil
+        Tasku::Config.sync_version = nil
         puts pastel.green("  ✓ Logged out of Tasku Cloud.")
       end
 
@@ -188,28 +192,12 @@ module Tasku
         url            = Tasku::Config.cloud_url
         token          = Tasku::Config.cloud_token
         last_synced_at = Tasku::Config.last_synced_at
+        # The first sync with protocol v2 on this machine sends everything.
+        full           = Tasku::Config.sync_version < Tasku::CloudSync::VERSION || last_synced_at.nil?
 
         puts pastel.dim("  Syncing with #{url}...")
 
-        # Serialise every local task for upload
-        local_tasks = Tasku::Task.all.map do |t|
-          {
-            uuid:            t.uuid,
-            name:            t.name,
-            description:     t.description,
-            project:         t.project,
-            category:        t.category,
-            start_day:       t.start_day&.iso8601,
-            due_day:         t.due_day&.iso8601,
-            code:            t.code,
-            priority:        t.priority,
-            status:          t.status,
-            tags:            t.tags,
-            estimated_hours: t.estimated_hours,
-            updated_at:      t.updated_at&.utc&.iso8601,
-            created_at:      t.created_at&.utc&.iso8601
-          }
-        end
+        outgoing = Tasku::CloudSync.outgoing_task_rows(full: full)
 
         begin
           uri  = URI.join(url, "/api/v1/sync")
@@ -222,11 +210,7 @@ module Tasku
             "Content-Type"  => "application/json",
             "Authorization" => "Bearer #{token}"
           })
-          local_projects = Tasku::Database.db[:projects].all.map do |p|
-            { name: p[:name], colour: p[:colour] }
-          end
-
-          req.body = JSON.generate({ tasks: local_tasks, projects: local_projects, last_synced_at: last_synced_at&.iso8601 })
+          req.body = JSON.generate(Tasku::CloudSync.payload(outgoing, last_synced_at: last_synced_at, full: full))
 
           res = http.request(req)
         rescue Errno::ECONNREFUSED, Errno::ENOENT, SocketError, Net::OpenTimeout => e
@@ -239,97 +223,29 @@ module Tasku
           abort pastel.red("  Sync failed (HTTP #{res.code}).")
         end
 
-        body            = JSON.parse(res.body)
-        server_tasks    = body["tasks"]    || []
-        server_projects = body["projects"] || []
-        synced_at       = body["synced_at"]
+        body = JSON.parse(res.body)
 
-        created = updated = conflicts = 0
+        Tasku::CloudSync.mark_pushed(outgoing)
+        result = Tasku::CloudSync.apply(body)
 
-        server_tasks.each do |st|
-          next unless st["uuid"]
-
-          # Conflict tasks live server-side; the user resolves them on the web.
-          if st["conflict"]
-            conflicts += 1
-            next
-          end
-
-          local = Tasku::Task.first(uuid: st["uuid"])
-
-          server_updated = st["updated_at"] ? Time.parse(st["updated_at"]).utc : nil
-
-          if local.nil?
-            # New task from cloud — write directly to bypass timestamps plugin
-            # so updated_at matches the server's value exactly.
-            Tasku::Database.db[:tasks].insert(
-              uuid:            st["uuid"],
-              name:            st["name"],
-              description:     st["description"],
-              project:         st["project"],
-              category:        st["category"],
-              start_day:       st["start_day"] ? Date.parse(st["start_day"]) : nil,
-              due_day:         st["due_day"]   ? Date.parse(st["due_day"])   : nil,
-              code:            st["code"],
-              priority:        st["priority"] || "none",
-              status:          st["status"]   || "todo",
-              tags:            st["tags"],
-              estimated_hours: st["estimated_hours"],
-              created_at:      st["created_at"] ? Time.parse(st["created_at"]).utc : Time.now.utc,
-              updated_at:      server_updated || Time.now.utc
-            )
-            created += 1
-          else
-            local_updated = local.updated_at ? local.updated_at.utc : nil
-
-            if server_updated && local_updated && server_updated > local_updated
-              # Write via dataset to preserve server's updated_at exactly,
-              # preventing the local timestamp from drifting forward and
-              # triggering another upload next sync.
-              Tasku::Database.db[:tasks].where(id: local.id).update(
-                name:            st["name"],
-                description:     st["description"],
-                project:         st["project"],
-                category:        st["category"],
-                start_day:       st["start_day"] ? Date.parse(st["start_day"]) : nil,
-                due_day:         st["due_day"]   ? Date.parse(st["due_day"])   : nil,
-                code:            st["code"],
-                priority:        st["priority"] || "none",
-                status:          st["status"]   || "todo",
-                tags:            st["tags"],
-                estimated_hours: st["estimated_hours"],
-                updated_at:      server_updated
-              )
-              updated += 1
-            end
-          end
-        end
-
-        # Local projects were pushed above, so the server's list already reflects
-        # them — adopt it wholesale so colours set on other machines come down.
-        projects_pulled = 0
-        (body["projects"] || []).each do |sp|
-          name   = sp["name"].to_s.strip
-          colour = sp["colour"].to_s.strip
-          next if name.empty? || colour !~ /\A#[0-9A-Fa-f]{6}\z/
-
-          proj = Tasku::Project.find_or_create(name: name)
-          next if proj.colour == colour
-
-          proj.update(colour: colour)
-          projects_pulled += 1
-        end
-
+        synced_at = body["synced_at"]
         Tasku::Config.last_synced_at = synced_at ? Time.parse(synced_at).utc : Time.now.utc
+        Tasku::Config.sync_version   = Tasku::CloudSync::VERSION
+
+        pushed  = outgoing.count { |row| row[:deleted_at].nil? }
+        removed = outgoing.size - pushed
+        plural  = ->(n, one, many) { "#{pastel.bold(n.to_s)} #{n == 1 ? one : many}" }
 
         puts ""
         puts "  #{pastel.green("✓")} Sync complete."
-        puts "  #{pastel.bold(local_tasks.count.to_s)} #{local_tasks.count == 1 ? "task" : "tasks"} pushed to cloud."
-        puts "  #{pastel.bold(created.to_s)} #{created == 1 ? "task" : "tasks"} pulled from cloud."  if created > 0
-        puts "  #{pastel.bold(updated.to_s)} #{updated == 1 ? "task" : "tasks"} updated from cloud." if updated > 0
-        puts "  #{pastel.bold(projects_pulled.to_s)} #{projects_pulled == 1 ? "project colour" : "project colours"} updated from cloud." if projects_pulled > 0
-        if conflicts > 0
-          puts "  #{pastel.yellow("⚠")}  #{conflicts} #{conflicts == 1 ? "conflict" : "conflicts"} — visit #{pastel.bold(url)} to resolve."
+        puts "  #{plural.(pushed, "task", "tasks")} pushed to cloud."
+        puts "  #{plural.(removed, "deletion", "deletions")} pushed to cloud."                if removed > 0
+        puts "  #{plural.(result.created, "task", "tasks")} pulled from cloud."              if result.created > 0
+        puts "  #{plural.(result.updated, "task", "tasks")} updated from cloud."             if result.updated > 0
+        puts "  #{plural.(result.deleted, "task", "tasks")} deleted on another device."      if result.deleted > 0
+        puts "  #{plural.(result.projects, "project", "projects")} updated from cloud."      if result.projects > 0
+        if result.conflicts > 0
+          puts "  #{pastel.yellow("⚠")}  #{result.conflicts} #{result.conflicts == 1 ? "conflict" : "conflicts"} — visit #{pastel.bold(url)} to resolve."
         end
         puts ""
       end
@@ -631,7 +547,7 @@ module Tasku
           return unless confirmed
         end
 
-        task.destroy
+        task.soft_delete
         terminal.render_deleted(task)
       end
 
