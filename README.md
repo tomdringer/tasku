@@ -32,6 +32,20 @@ asdf global ruby 3.4.0
 gem install tasku
 ```
 
+### Sync to Tasku Cloud (optional, free)
+
+Back up your tasks and sync them across machines with [Tasku Cloud](https://tasku.cloud/?utm_source=github&utm_medium=readme). It's free for individuals.
+
+```bash
+gem install tasku
+# sign up free at https://tasku.cloud/users/sign_up
+# then create an API token under Settings → API Tokens
+tasku cloud login <token>
+tasku cloud sync
+```
+
+Sync runs when you call `tasku cloud sync`. Alias it or add it to cron to sync without thinking about it. Check your connection anytime with `tasku cloud status`.
+
 ## Usage
 
 Run `tasku` with no arguments to see the full command list:
@@ -53,6 +67,7 @@ tasku categories       List all categories
 tasku colour           Set a project colour
 tasku config           Manage user preferences
 tasku git              Manage git repo links for auto branch checkout
+tasku cloud            Sync tasks with Tasku Cloud (login, sync, status, logout)
 tasku version          Show version
 ```
 
@@ -194,10 +209,10 @@ gem build tasku.gemspec && gem install tasku-*.gem
 
 ## Tasku Cloud
 
-[Tasku Cloud](https://tasku.cloud) is the companion web app for Tasku. It backs up your tasks, keeps them in sync across devices, and gives your whole team a shared view.
+[Tasku Cloud](https://tasku.cloud/?utm_source=github&utm_medium=readme) is the companion web app for Tasku. It backs up your tasks and keeps them in sync across machines. See [Sync to Tasku Cloud](#sync-to-tasku-cloud-optional-free) for the setup steps.
 
-**Free for individuals** — sign up and get cloud backup and sync with no credit card required.
-**Teams plan** — adds shared projects, task assignment, and an activity feed for collaborative work.
+**Free for individuals:** cloud backup and sync, no credit card required.
+**Teams plan (coming 2027):** shared projects, task assignment, and an activity feed.
 
 Your local SQLite database is always the source of truth. Tasku Cloud is an optional layer — removing it doesn't affect your data.
 
