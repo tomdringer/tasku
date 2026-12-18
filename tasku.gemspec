@@ -7,7 +7,7 @@ Gem::Specification.new do |spec|
   spec.version     = Tasku::VERSION
   spec.authors     = ["Tom Dringer"]
   spec.summary     = "タスクリスト — a beautiful terminal task manager"
-  spec.description = "Tasku is a terminal-based task manager with colour-coded priorities, status tracking, SQLite persistence, and a beautiful CLI interface. Optional free backup and sync at tasku.cloud."
+  spec.description = "Tasku is a terminal-based task manager with colour-coded priorities, status tracking, markdown notes, SQLite persistence, and a beautiful CLI interface. Optional free backup and sync at tasku.cloud."
   spec.homepage    = "https://github.com/tomdringer/tasku"
   spec.metadata    = {
     "homepage_uri" => "https://github.com/tomdringer/tasku",
