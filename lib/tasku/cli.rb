@@ -200,7 +200,8 @@ module Tasku
 
         puts pastel.dim("  Syncing with #{url}...")
 
-        outgoing = Tasku::CloudSync.outgoing_task_rows(full: full)
+        outgoing       = Tasku::CloudSync.outgoing_task_rows(full: full)
+        outgoing_notes = Tasku::CloudSync.outgoing_note_rows(full: full)
 
         begin
           uri  = URI.join(url, "/api/v1/sync")
@@ -213,7 +214,7 @@ module Tasku
             "Content-Type"  => "application/json",
             "Authorization" => "Bearer #{token}"
           })
-          req.body = JSON.generate(Tasku::CloudSync.payload(outgoing, last_synced_at: last_synced_at, full: full))
+          req.body = JSON.generate(Tasku::CloudSync.payload(outgoing, outgoing_notes, last_synced_at: last_synced_at, full: full))
 
           res = http.request(req)
         rescue Errno::ECONNREFUSED, Errno::ENOENT, SocketError, Net::OpenTimeout => e
@@ -228,7 +229,7 @@ module Tasku
 
         body = JSON.parse(res.body)
 
-        Tasku::CloudSync.mark_pushed(outgoing)
+        Tasku::CloudSync.mark_pushed(outgoing, outgoing_notes, skipped_note_uuids: body["notes_skipped"])
         result = Tasku::CloudSync.apply(body)
 
         synced_at = body["synced_at"]
@@ -237,6 +238,9 @@ module Tasku
 
         pushed  = outgoing.count { |row| row[:deleted_at].nil? }
         removed = outgoing.size - pushed
+        skipped = result.notes_skipped.size
+        notes_pushed  = outgoing_notes.count { |row| row[:deleted_at].nil? && !result.notes_skipped.include?(row[:uuid]) }
+        notes_removed = outgoing_notes.count { |row| row[:deleted_at] }
         plural  = ->(n, one, many) { "#{pastel.bold(n.to_s)} #{n == 1 ? one : many}" }
 
         puts ""
@@ -247,6 +251,19 @@ module Tasku
         puts "  #{plural.(result.updated, "task", "tasks")} updated from cloud."             if result.updated > 0
         puts "  #{plural.(result.deleted, "task", "tasks")} deleted on another device."      if result.deleted > 0
         puts "  #{plural.(result.projects, "project", "projects")} updated from cloud."      if result.projects > 0
+        puts "  #{plural.(notes_pushed, "note", "notes")} pushed to cloud."                    if notes_pushed > 0
+        puts "  #{plural.(notes_removed, "note deletion", "note deletions")} pushed to cloud." if notes_removed > 0
+        puts "  #{plural.(result.notes_created, "note", "notes")} pulled from cloud."         if result.notes_created > 0
+        puts "  #{plural.(result.notes_updated, "note", "notes")} updated from cloud."        if result.notes_updated > 0
+        puts "  #{plural.(result.notes_deleted, "note", "notes")} deleted on another device." if result.notes_deleted > 0
+        if skipped > 0
+          limit = result.notes_limit ? "#{result.notes_limit} notes" : "a limited number of notes"
+          puts "  #{pastel.yellow("⚠")}  #{plural.(skipped, "note wasn't", "notes weren't")} synced: Free syncs up to #{limit}."
+          puts "     Your notes are safe here. Upgrade at #{pastel.bold(URI.join(url, "/pricing").to_s)} to sync them all."
+        end
+        if result.note_conflicts > 0
+          puts "  #{pastel.yellow("⚠")}  #{result.note_conflicts} note #{result.note_conflicts == 1 ? "conflict" : "conflicts"} — visit #{pastel.bold(url)} to resolve."
+        end
         if result.conflicts > 0
           puts "  #{pastel.yellow("⚠")}  #{result.conflicts} #{result.conflicts == 1 ? "conflict" : "conflicts"} — visit #{pastel.bold(url)} to resolve."
         end

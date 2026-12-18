@@ -13,6 +13,9 @@ module Tasku
   #   - the server sends back only what changed since last_synced_at,
   #     including deletions
   #   - projects carry uuid and code; the server's uuid wins
+  #   - notes sync the same way as tasks. The server may decline notes over
+  #     the account's limit: it lists them in `notes_skipped` and gives the
+  #     limit in `notes_limit`. Declined notes stay marked for the next sync
   #
   # Everything pulled from the server is written straight to the tables with
   # sync_dirty = 0, so it never counts as a local change.
@@ -20,7 +23,9 @@ module Tasku
     VERSION = 2
     HEX = /\A#[0-9A-Fa-f]{6}\z/
 
-    Result = Struct.new(:created, :updated, :deleted, :conflicts, :projects, keyword_init: true)
+    Result = Struct.new(:created, :updated, :deleted, :conflicts, :projects,
+                        :notes_created, :notes_updated, :notes_deleted, :note_conflicts,
+                        :notes_skipped, :notes_limit, keyword_init: true)
 
     module_function
 
@@ -35,12 +40,22 @@ module Tasku
       rows.all
     end
 
-    def payload(task_rows, last_synced_at:, full:)
+    # Notes to upload. None while notes are turned off.
+    def outgoing_note_rows(full:)
+      return [] unless Config.notes_enabled?
+
+      rows = db[:notes]
+      rows = rows.where(sync_dirty: 1) unless full
+      rows.all
+    end
+
+    def payload(task_rows, note_rows = [], last_synced_at:, full:)
       {
         sync_version:   VERSION,
         full:           full,
         last_synced_at: last_synced_at&.utc&.iso8601(6),
         tasks:          task_rows.map { |row| serialize_task(row) },
+        notes:          note_rows.map { |row| serialize_note(row) },
         projects:       db[:projects].all.map { |p| serialize_project(p) }
       }
     end
@@ -65,24 +80,49 @@ module Tasku
       }
     end
 
+    def serialize_note(row)
+      {
+        uuid:         row[:uuid],
+        file_name:    row[:file_name],
+        headline:     row[:headline],
+        body:         row[:body],
+        project_code: row[:project_code],
+        task_uuid:    row[:task_uuid],
+        tags:         row[:tags],
+        pinned:       row[:pinned].to_i == 1,
+        updated_at:   row[:updated_at]&.utc&.iso8601(6),
+        created_at:   row[:created_at]&.utc&.iso8601(6),
+        deleted_at:   row[:deleted_at]&.utc&.iso8601(6)
+      }
+    end
+
     def serialize_project(row)
       { uuid: row[:uuid], name: row[:name], code: row[:code], colour: row[:colour] }
     end
 
     # The server has these now. A row edited again while the sync was running
     # has a different updated_at, so it stays marked for the next sync.
-    def mark_pushed(task_rows)
+    def mark_pushed(task_rows, note_rows = [], skipped_note_uuids: [])
       task_rows.each do |row|
         db[:tasks].where(id: row[:id], updated_at: row[:updated_at]).update(sync_dirty: 0)
+      end
+      skipped = skipped_note_uuids.to_a
+      note_rows.each do |row|
+        next if skipped.include?(row[:uuid])
+
+        db[:notes].where(id: row[:id], updated_at: row[:updated_at]).update(sync_dirty: 0)
       end
     end
 
     # Projects first, so a renamed project exists before its tasks arrive.
     def apply(body)
-      result = Result.new(created: 0, updated: 0, deleted: 0, conflicts: 0, projects: 0)
+      result = Result.new(created: 0, updated: 0, deleted: 0, conflicts: 0, projects: 0,
+                          notes_created: 0, notes_updated: 0, notes_deleted: 0, note_conflicts: 0,
+                          notes_skipped: Array(body["notes_skipped"]), notes_limit: body["notes_limit"])
       db.transaction do
         Array(body["projects"]).each { |sp| result.projects += 1 if apply_project(sp) }
         Array(body["tasks"]).each { |st| apply_task(st, result) }
+        Array(body["notes"]).each { |sn| apply_note(sn, result) }
       end
       result
     end
@@ -174,6 +214,87 @@ module Tasku
       # locally and go back up on the next sync.
       tasks.where(id: local[:id]).update(task_columns(st).merge(updated_at: server_updated, sync_dirty: 0))
       result.updated += 1
+    end
+
+    # -- notes -----------------------------------------------------------------
+
+    # Same rules as tasks. Incoming notes are stored even while notes are
+    # turned off, so nothing is lost if they're turned back on.
+    def apply_note(sn, result)
+      return unless sn["uuid"]
+
+      if sn["conflict"]
+        result.note_conflicts += 1
+        return
+      end
+
+      notes = db[:notes]
+      local = notes.first(uuid: sn["uuid"])
+
+      if sn["deleted_at"]
+        return if local.nil? || local[:deleted_at]
+
+        notes.where(id: local[:id]).update(deleted_at: parse_time(sn["deleted_at"]) || Time.now.utc, sync_dirty: 0)
+        result.notes_deleted += 1
+        return
+      end
+
+      server_updated = parse_time(sn["updated_at"])
+
+      if local.nil?
+        notes.insert(note_columns(sn, nil).merge(
+          uuid:       sn["uuid"],
+          created_at: parse_time(sn["created_at"]) || Time.now.utc,
+          updated_at: server_updated || Time.now.utc,
+          sync_dirty: 0
+        ))
+        result.notes_created += 1
+        return
+      end
+
+      return if local[:deleted_at]
+
+      local_updated = local[:updated_at]&.utc
+      return unless server_updated && local_updated && server_updated > local_updated
+
+      notes.where(id: local[:id]).update(note_columns(sn, local[:id]).merge(updated_at: server_updated, sync_dirty: 0))
+      result.notes_updated += 1
+    end
+
+    def note_columns(sn, own_id)
+      code = sn["project_code"].to_s.strip.upcase[0, 3]
+      code = nil if code.empty?
+      {
+        file_name:    free_file_name(sn["file_name"], sn["headline"], code, own_id),
+        headline:     sn["headline"].to_s,
+        body:         sn["body"],
+        project_code: code,
+        task_uuid:    sn["task_uuid"],
+        tags:         sn["tags"],
+        pinned:       [true, "true", 1, "1"].include?(sn["pinned"]) ? 1 : 0
+      }
+    end
+
+    # File names are unique per project locally; a pulled note that clashes
+    # with a different local note gets -2, -3…
+    def free_file_name(name, headline, code, own_id)
+      base = name.to_s.strip.empty? ? "#{slug(headline)}.md" : name.to_s.strip
+      stem = base.sub(/\.md\z/, "")
+      candidate = base
+      n = 1
+      loop do
+        clash = db[:notes].where(project_code: code, file_name: candidate, deleted_at: nil)
+        clash = clash.exclude(id: own_id) if own_id
+        return candidate if clash.empty?
+
+        n += 1
+        candidate = "#{stem}-#{n}.md"
+      end
+    end
+
+    def slug(text)
+      value = text.to_s.downcase.gsub(/[^a-z0-9]+/, "-").gsub(/\A-|-\z/, "")[0, 60].to_s.sub(/-\z/, "")
+      value.empty? ? "note" : value
     end
 
     def task_columns(st)
