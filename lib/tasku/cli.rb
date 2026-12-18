@@ -223,6 +223,10 @@ module Tasku
 
         if res.code == "401"
           abort pastel.red("  Invalid token — run `tasku cloud login <token>` to reauthenticate.")
+        elsif res.code == "429"
+          wait = res["Retry-After"].to_i
+          wait = 60 unless wait.positive?
+          abort pastel.yellow("  Tasku Cloud syncs once a minute. Try again in #{wait} #{wait == 1 ? "second" : "seconds"}.")
         elsif res.code != "200"
           abort pastel.red("  Sync failed (HTTP #{res.code}).")
         end
