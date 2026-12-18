@@ -67,6 +67,11 @@ module Tasku
         range: 4..40,
         default: "19",
         description: "Minimum width (chars) of the due date column"
+      },
+      "notes" => {
+        values: %w[on off],
+        default: "on",
+        description: "Markdown notes (tasku note)"
       }
     }.freeze
 
@@ -96,8 +101,25 @@ module Tasku
       nil
     end
 
+    # Microseconds matter: the server compares this exact value with the
+    # times it wrote each task. Rounding to the second would make tasks this
+    # machine just pushed look changed in the cloud on the next sync.
     def self.last_synced_at=(time)
-      save_cloud("last_synced_at", time&.utc&.iso8601)
+      save_cloud("last_synced_at", time&.utc&.iso8601(6))
+    end
+
+    # Highest sync protocol version this machine has completed a sync with.
+    # Below 2, the next sync uploads everything (a "full" sync).
+    def self.sync_version
+      cloud["sync_version"].to_i
+    end
+
+    def self.sync_version=(value)
+      save_cloud("sync_version", value)
+    end
+
+    def self.notes_enabled?
+      get("notes") != "off"
     end
 
     def self.cloud_configured?
