@@ -2,6 +2,28 @@
 
 All notable changes to Tasku are documented here.
 
+## [0.5.0] - 2026-12-18
+
+### Added
+- **Notes** — markdown notes in the terminal with `tasku note`: `add`, `list`, `show`, `edit` and `delete`. Notes open in `$VISUAL`/`$EDITOR` with a short header for the headline, project, task, tags and pin, and can also be piped in (`echo "..." | tasku note add "Title"`). `tasku note show` renders the markdown; `--raw` prints it as written
+- **Notes link to projects and tasks** — `-p MDO` files a note under a project by its code, and `-t 42` or `-t MDO-42` links it to a task. `tasku show` lists a task's notes
+- **Notes sync with Tasku Cloud** — `tasku cloud sync` sends and receives notes, including edits and deletions, so notes can be read and edited at tasku.cloud. Notes the server can't take on your plan stay on your computer, and the sync summary says how many
+- **`notes` preference** — `tasku config set notes off` hides the `note` commands and stops notes from uploading. Notes already synced from other machines are kept
+- **Project codes** — each project now has a code (e.g. `MDO`) and a uuid. Existing projects get the code their tasks use most. `tasku projects` shows it
+
+### Changed
+- **Sync protocol v2** — sync now sends only what changed since the last sync, and receives only what changed in the cloud. The first sync after upgrading sends everything once
+- **Deletions sync** — `tasku delete` keeps a record of the deletion so it reaches your other machines, instead of the task coming back on the next sync. Deleted tasks are hidden everywhere; in `tasku sql`, add `WHERE deleted_at IS NULL` to leave them out
+- **Conflicts** — when a task or note changed on two machines between syncs, the cloud keeps one version and the other is saved as a conflicted copy to review at tasku.cloud
+- **Rate limit** — Tasku Cloud allows one sync a minute from each machine; syncing sooner says how long to wait
+
+### Dependencies
+- Adds `tty-markdown` for rendering notes
+
+### Upgrading
+- Your database is upgraded automatically on first run. The new columns are additive, so 0.4.x can still read it
+- Sync needs the current Tasku Cloud. Older Tasku versions keep syncing tasks as before
+
 ## [0.4.2] - 2026-10-29
 
 ### Added
